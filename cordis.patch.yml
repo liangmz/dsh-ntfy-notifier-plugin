@@ -1,0 +1,8 @@
+- insert:
+    - id: ntfy-notifier
+      name: 'dsh-ntfy-notifier'
+      config:
+        servers:
+          - url: 'http://127.0.0.1:2586'
+            topics:
+              - message

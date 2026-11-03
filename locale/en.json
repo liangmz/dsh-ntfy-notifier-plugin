@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "ntfy System Notifications",
+    "description": "Subscribes to multiple configurable ntfy servers and channels and turns every new message into a local Windows toast notification."
+  }
+}

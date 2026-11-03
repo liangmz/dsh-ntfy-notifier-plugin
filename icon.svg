@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-labelledby="title desc">
+  <title id="title">ntfy system notification</title>
+  <desc id="desc">A white bell inside a teal speech bubble on a deep navy rounded square.</desc>
+  <defs>
+    <linearGradient id="bg" x1="24" y1="16" x2="232" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#10243a"/>
+      <stop offset="0.55" stop-color="#0d5b66"/>
+      <stop offset="1" stop-color="#14b8a6"/>
+    </linearGradient>
+    <linearGradient id="bell" x1="88" y1="66" x2="170" y2="188" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#d7fffb"/>
+    </linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="8" stdDeviation="9" flood-color="#001318" flood-opacity="0.38"/>
+    </filter>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="58" fill="url(#bg)"/>
+  <g filter="url(#shadow)">
+    <path d="M62 104c0-31 25-56 56-56h20c31 0 56 25 56 56v22c0 8 3 15 9 21l10 10c8 8 2 21-9 21H52c-11 0-17-13-9-21l10-10c6-6 9-13 9-21v-22Z" fill="url(#bell)"/>
+    <path d="M102 190h52c0 16-11 28-26 28s-26-12-26-28Z" fill="#d7fffb"/>
+    <path d="M113 58c-18 8-29 25-29 46v22c0 11-4 21-12 29l-4 4h32V58h13Z" fill="#ffffff" opacity="0.55"/>
+  </g>
+  <circle cx="199" cy="57" r="21" fill="#ff6b57" stroke="#10243a" stroke-width="6"/>
+  <circle cx="199" cy="57" r="9" fill="#ffe9e4"/>
+  <g fill="none" stroke="#9ff7ee" stroke-linecap="round">
+    <path d="M39 87c-9 12-14 26-14 41" stroke-width="9" opacity="0.9"/>
+    <path d="M217 87c9 12 14 26 14 41" stroke-width="9" opacity="0.9"/>
+    <path d="M25 76c-12 16-19 35-19 55" stroke-width="6" opacity="0.42"/>
+    <path d="M231 76c12 16 19 35 19 55" stroke-width="6" opacity="0.42"/>
+  </g>
+</svg>

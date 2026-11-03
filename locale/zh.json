@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "ntfy 系统通知",
+    "description": "订阅多个可配置的 ntfy 服务器与频道，把每条新消息转换为本机 Windows 系统通知。"
+  }
+}
