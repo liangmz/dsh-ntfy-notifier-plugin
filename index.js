@@ -19,10 +19,13 @@ import { fileURLToPath } from 'node:url'
 import z from '@deepseek-ai/schemastery'
 
 const NOTIFY_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'notify.ps1')
-const USER_AGENT = 'dsh-ntfy-notifier/1.2.0'
+const USER_AGENT = 'dsh-ntfy-notifier/1.3.0'
 const SEEN_LIMIT = 300
 const QUEUE_LIMIT = 50
-const REQUEST_IDLE_TIMEOUT_MS = 90_000
+const HEARTBEAT_INTERVAL_MS = 45_000
+const HEARTBEAT_MISS_LIMIT = 3
+const HEARTBEAT_CHECK_MS = 45_000
+const REQUEST_IDLE_TIMEOUT_MS = HEARTBEAT_INTERVAL_MS * HEARTBEAT_MISS_LIMIT + 30_000
 const TOAST_TIMEOUT_MS = 20_000
 const MAX_TITLE = 120
 const MAX_BODY = 1_200
@@ -31,15 +34,16 @@ export const Config = z.object({
   servers: z
     .array(z.object({
       url: z.string(),
-      topics: z.array(z.string()).default([])
+      topics: z.array(z.string()).default([]),
+      accessToken: z.string().default('')
     }))
     .default([])
     .volatile()
-    .description('ntfy 服务器列表，每项包含服务器基础地址 url 和要订阅的频道名数组 topics。'),
+    .description('ntfy 服务器列表，每项包含服务器基础地址 url、频道名数组 topics 和可选的服务器级 accessToken。'),
   accessToken: z
     .string()
     .default('')
-    .description('可选：ntfy 访问令牌。填写后以 Authorization: Bearer <token> 发送；公开主题留空。'),
+    .description('可选：所有服务器默认使用的 ntfy 访问令牌。服务器节点填写 accessToken 时优先使用节点值。'),
   appId: z
     .string()
     .default('ntfy')
@@ -133,6 +137,7 @@ function resolveTargets(config, logger) {
 
   const targets = []
   const seen = new Set()
+  const globalToken = typeof config.accessToken === 'string' ? config.accessToken.trim() : ''
   rawServers.forEach((entry, index) => {
     const value = configValue(entry) || {}
     let server
@@ -150,6 +155,8 @@ function resolveTargets(config, logger) {
       logger.warn(`ntfy: 服务器 ${index + 1} 没有频道，已跳过`)
       return
     }
+    const serverToken = typeof value.accessToken === 'string' ? value.accessToken.trim() : ''
+    const token = serverToken || globalToken
     for (const topic of topics) {
       try {
         const url = topicUrlFor(server, topic)
@@ -158,7 +165,13 @@ function resolveTargets(config, logger) {
           continue
         }
         seen.add(url.href)
-        targets.push({ url, label: `${server.host}/${topicLabel(url)}` })
+        targets.push({
+          url,
+          label: `${server.host}/${topicLabel(url)}`,
+          accessToken: token,
+          serverIndex: index,
+          topic
+        })
       } catch (error) {
         logger.warn(`ntfy: 跳过无效频道「${topic}」：${error instanceof Error ? error.message : String(error)}`)
       }
@@ -290,7 +303,7 @@ function createToastSender(logger) {
 }
 
 /** One independent ntfy subscription and its reconnect state. */
-function createSubscription({ topicUrl, config, logger, toast }) {
+function createSubscription({ topicUrl, accessToken, status, config, logger, toast }) {
   const label = topicLabel(topicUrl)
   const logPrefix = `ntfy[${label}]`
   const seen = new Set()
@@ -300,11 +313,51 @@ function createSubscription({ topicUrl, config, logger, toast }) {
     timer: undefined,
     active: undefined,
     lastId: '',
-    attempt: 0
+    attempt: 0,
+    heartbeatTimer: undefined
   }
   const baseDelay = config.reconnectDelaySeconds * 1_000
   const maxDelay = Math.max(baseDelay, config.maxReconnectDelaySeconds * 1_000)
-  const token = config.accessToken.trim()
+  const token = typeof accessToken === 'string' ? accessToken.trim() : ''
+
+  function setPhase(phase) {
+    if (state.disposed) return
+    status.phase = phase
+    status.updatedAt = Date.now()
+  }
+
+  function markActivity() {
+    if (state.disposed) return
+    status.lastActivity = Date.now()
+    status.missed = 0
+    status.updatedAt = status.lastActivity
+  }
+
+  function stopHeartbeat() {
+    if (state.heartbeatTimer) clearInterval(state.heartbeatTimer)
+    state.heartbeatTimer = undefined
+  }
+
+  function startHeartbeat() {
+    stopHeartbeat()
+    markActivity()
+    state.heartbeatTimer = setInterval(() => {
+      if (state.disposed) return
+      const idle = Date.now() - status.lastActivity
+      if (idle < HEARTBEAT_INTERVAL_MS) {
+        status.missed = 0
+        return
+      }
+      status.missed += 1
+      status.updatedAt = Date.now()
+      if (status.missed < HEARTBEAT_MISS_LIMIT) return
+      setPhase('failed')
+      stopHeartbeat()
+      logger.warn(`${logPrefix}: 连续 ${HEARTBEAT_MISS_LIMIT} 次心跳失败，重连`)
+      state.active?.req?.destroy()
+    }, HEARTBEAT_CHECK_MS)
+    state.heartbeatTimer.unref?.()
+  }
 
   function remember(id) {
     if (!id) return true
@@ -330,6 +383,8 @@ function createSubscription({ topicUrl, config, logger, toast }) {
   function finish(reason, req, res) {
     if (state.active?.req !== req) return
     state.active = undefined
+    stopHeartbeat()
+    setPhase('failed')
     if (res && !res.destroyed) res.destroy()
     if (req && !req.destroyed) req.destroy()
     scheduleReconnect(reason)
@@ -374,16 +429,26 @@ function createSubscription({ topicUrl, config, logger, toast }) {
     if (payload.event === 'open') {
       logger.info(`${logPrefix}: 订阅已建立`)
       state.attempt = 0
+      setPhase('subscribed')
+      startHeartbeat()
       return
     }
-    if (payload.event === 'keepalive') return
+    if (payload.event === 'keepalive') {
+      markActivity()
+      setPhase('healthy')
+      return
+    }
     if (payload.event === 'message' || (payload.event === undefined && ('message' in payload || 'title' in payload))) {
+      markActivity()
+      setPhase('healthy')
       notify(payload)
     }
   }
 
   function connect() {
     if (state.disposed) return
+    stopHeartbeat()
+    setPhase('waiting')
     const url = streamUrlFrom(topicUrl, state.lastId)
     const transport = url.protocol === 'https:' ? httpsRequest : httpRequest
     let settled = false
@@ -393,6 +458,9 @@ function createSubscription({ topicUrl, config, logger, toast }) {
       url,
       {
         method: 'GET',
+        // Node's global HTTP agent enables TCP keepalive at 1s intervals,
+        // which produces unnecessary per-second probe packets on this stream.
+        agent: false,
         headers: {
           accept: 'application/x-ntfy/stream, application/json, text/event-stream',
           'user-agent': USER_AGENT,
@@ -441,6 +509,7 @@ function createSubscription({ topicUrl, config, logger, toast }) {
         let buffer = ''
         res.setEncoding('utf8')
         res.on('data', (chunk) => {
+          markActivity()
           buffer += chunk
           if (buffer.length > 2_000_000) {
             buffer = ''
@@ -491,6 +560,7 @@ function createSubscription({ topicUrl, config, logger, toast }) {
   function dispose() {
     if (state.disposed) return
     state.disposed = true
+    stopHeartbeat()
     if (state.timer) clearTimeout(state.timer)
     state.timer = undefined
     const active = state.active
@@ -527,11 +597,48 @@ export function apply(ctx, config) {
 
   const toast = createToastSender(logger)
   let subscriptions = []
+  let statuses = []
   let stopped = false
+
+  function serveStatus(req, res) {
+    if (req.method !== 'GET') {
+      res.writeHead(405, { allow: 'GET' })
+      res.end()
+      return
+    }
+    res.writeHead(200, {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store'
+    })
+    res.end(JSON.stringify({
+      subscriptions: statuses.map((status) => ({
+        id: status.id,
+        serverIndex: status.serverIndex,
+        topic: status.topic,
+        phase: status.phase,
+        missed: status.missed,
+        lastActivity: status.lastActivity,
+        updatedAt: status.updatedAt
+      }))
+    }))
+  }
+
+  try {
+    ctx.inject(['webServer'], (scope) => {
+      scope.effect(() => scope.webServer.register({
+        kind: 'exact',
+        path: '/ntfy-notifier/status',
+        handler: serveStatus
+      }), 'ntfy-notifier status route')
+    })
+  } catch (error) {
+    logger.warn(`ntfy: status route registration failed: ${String(error)}`)
+  }
 
   function stopSubscriptions() {
     for (const subscription of subscriptions) subscription.dispose()
     subscriptions = []
+    statuses = []
   }
 
   function startSubscriptions() {
@@ -550,8 +657,19 @@ export function apply(ctx, config) {
       return
     }
 
-    subscriptions = targets.map((target) => createSubscription({
+    statuses = targets.map((target) => ({
+      id: `${target.serverIndex}:${target.topic}`,
+      serverIndex: target.serverIndex,
+      topic: target.topic,
+      phase: 'waiting',
+      missed: 0,
+      lastActivity: 0,
+      updatedAt: Date.now()
+    }))
+    subscriptions = targets.map((target, index) => createSubscription({
       topicUrl: target.url,
+      accessToken: target.accessToken,
+      status: statuses[index],
       config,
       logger,
       toast

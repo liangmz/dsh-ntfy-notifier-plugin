@@ -11,6 +11,9 @@ window.__ModuleLoader__.load({
       server: 'Server',
       serverLabel: 'Server address',
       serverHint: 'Base address, for example http://127.0.0.1:2586. A reverse-proxy path such as https://ntfy.example.com/ntfy is allowed.',
+      accessTokenLabel: 'Bearer Token',
+      accessTokenPlaceholder: 'Example: tk_**** (example only; enter your own)',
+      accessTokenHint: 'Optional. Leave empty to use the global Bearer Token (empty by default); a value here overrides it for this server.',
       channelsLabel: 'Channels',
       channelsHint: 'Each input is one channel. Use + to add another channel to this server.',
       addServer: 'Add server',
@@ -27,7 +30,12 @@ window.__ModuleLoader__.load({
       errorChannels: 'Enter at least one channel for this server.',
       errorChannel: 'Channel names cannot contain spaces or slashes.',
       saveFailed: 'The Host did not accept the configuration. The previous values are still active.',
-      noChannels: 'No channels'
+      noChannels: 'No channels',
+      statusWaiting: 'Waiting',
+      statusSubscribed: 'Subscribed',
+      statusHealthy: 'Heartbeat OK',
+      statusFailed: 'Connection failed',
+      statusUnavailable: 'Runtime status is unavailable.'
     }
 
     const zh = {
@@ -35,6 +43,9 @@ window.__ModuleLoader__.load({
       server: '服务器',
       serverLabel: '服务器地址',
       serverHint: '填写基础地址，例如 http://127.0.0.1:2586；反向代理子路径也可以，例如 https://ntfy.example.com/ntfy。',
+      accessTokenLabel: 'Bearer Token',
+      accessTokenPlaceholder: '示例：tk_****（仅示例，需手动填写）',
+      accessTokenHint: '可选。留空时使用全局 Bearer Token（全局默认为空）；填写后将覆盖该服务器的全局令牌。',
       channelsLabel: '频道',
       channelsHint: '每个输入框填一个频道；点 + 可以给当前服务器继续添加频道。',
       addServer: '添加服务器',
@@ -51,7 +62,12 @@ window.__ModuleLoader__.load({
       errorChannels: '请给这个服务器至少填写一个频道。',
       errorChannel: '频道名不能包含空格或斜杠。',
       saveFailed: 'Host 没有接受这次配置，当前仍使用原来的值。',
-      noChannels: '未配置频道'
+      noChannels: '未配置频道',
+      statusWaiting: '等待',
+      statusSubscribed: '订阅完成',
+      statusHealthy: '心跳正常',
+      statusFailed: '连接失败',
+      statusUnavailable: '运行状态暂不可用。'
     }
 
     const styles = {
@@ -186,6 +202,17 @@ window.__ModuleLoader__.load({
         color: 'var(--dsw-alias-label-secondary)',
         fontSize: '12px',
         lineHeight: 1.5
+      },
+      statusBadge: {
+        display: 'inline-flex',
+        alignItems: 'center',
+        padding: '2px 7px',
+        border: '1px solid',
+        borderRadius: '999px',
+        background: 'transparent',
+        fontSize: '11px',
+        lineHeight: 1.4,
+        whiteSpace: 'nowrap'
       }
     }
 
@@ -240,6 +267,7 @@ window.__ModuleLoader__.load({
             const item = plain(entry) || {}
             return {
               url: typeof item.url === 'string' ? item.url : '',
+              accessToken: typeof item.accessToken === 'string' ? item.accessToken : '',
               topics: Array.isArray(item.topics)
                 ? item.topics.filter((topic) => typeof topic === 'string' && topic.trim()).map((topic) => topic.trim())
                 : []
@@ -247,7 +275,7 @@ window.__ModuleLoader__.load({
           })
           .filter((entry) => entry.url || entry.topics.length > 0)
         : []
-      return { servers: servers.length > 0 ? servers : [{ url: '', topics: [] }] }
+      return { servers: servers.length > 0 ? servers : [{ url: '', accessToken: '', topics: [] }] }
     }
 
     function nextId() {
@@ -263,6 +291,7 @@ window.__ModuleLoader__.load({
       return {
         id: nextId(),
         url: typeof server?.url === 'string' ? server.url : '',
+        accessToken: typeof server?.accessToken === 'string' ? server.accessToken : '',
         channels: topics.length > 0 ? topics.map(channelDraft) : [channelDraft('')]
       }
     }
@@ -278,11 +307,44 @@ window.__ModuleLoader__.load({
       const [error, setError] = React.useState('')
       const [saved, setSaved] = React.useState(false)
       const [saving, setSaving] = React.useState(false)
+      const [runtimeStatus, setRuntimeStatus] = React.useState([])
+      const [statusError, setStatusError] = React.useState(false)
 
       React.useEffect(() => {
         setServers(initial.servers.map(serverDraft))
         setError('')
       }, [initial])
+
+      React.useEffect(() => {
+        if (view !== 'page') return
+        let cancelled = false
+        let timer
+
+        const poll = async () => {
+          try {
+            const response = await fetch('/ntfy-notifier/status', { cache: 'no-store' })
+            if (!response.ok) throw new Error(`HTTP ${response.status}`)
+            const data = await response.json()
+            if (!cancelled) {
+              setRuntimeStatus(Array.isArray(data?.subscriptions) ? data.subscriptions : [])
+              setStatusError(false)
+            }
+          } catch {
+            if (!cancelled) {
+              setRuntimeStatus([])
+              setStatusError(true)
+            }
+          } finally {
+            if (!cancelled) timer = setTimeout(poll, 2_000)
+          }
+        }
+
+        poll()
+        return () => {
+          cancelled = true
+          clearTimeout(timer)
+        }
+      }, [view])
 
       if (view === 'summary') {
         const description = initial.servers
@@ -299,6 +361,29 @@ window.__ModuleLoader__.load({
       if (state.status === 'unavailable') return h('p', { style: styles.hint }, t('unavailable'))
 
       const disabled = !state.writable || saving
+
+      function statusFor(serverIndex, topic) {
+        if (!topic) return undefined
+        return runtimeStatus.find((item) => item.serverIndex === serverIndex && item.topic === topic)
+      }
+
+      function statusLabel(phase) {
+        switch (phase) {
+          case 'subscribed': return t('statusSubscribed')
+          case 'healthy': return t('statusHealthy')
+          case 'failed': return t('statusFailed')
+          default: return t('statusWaiting')
+        }
+      }
+
+      function statusStyle(phase) {
+        const color = phase === 'failed'
+          ? 'var(--dsw-alias-state-error-primary)'
+          : phase === 'waiting'
+            ? 'var(--dsw-alias-state-warn-primary)'
+            : 'var(--dsw-alias-state-success-primary)'
+        return { ...styles.statusBadge, color, borderColor: color }
+      }
 
       function updateServer(id, update) {
         setServers((current) => current.map((server) => (server.id === id ? { ...server, ...update } : server)))
@@ -356,6 +441,7 @@ window.__ModuleLoader__.load({
             try {
               return {
                 url: normalizeServer(server.url, t),
+                accessToken: String(server.accessToken || '').trim(),
                 topics: validateChannels(server.channels.map((channel) => channel.value), t)
               }
             } catch (cause) {
@@ -381,6 +467,7 @@ window.__ModuleLoader__.load({
 
       return h('div', { style: styles.root },
         h('p', { style: styles.intro }, t('intro')),
+        statusError ? h('p', { style: styles.hint }, t('statusUnavailable')) : null,
         servers.map((server, index) => h('section', {
           key: server.id,
           style: styles.serverCard
@@ -410,6 +497,20 @@ window.__ModuleLoader__.load({
             })
           ),
           h('p', { style: styles.hint }, t('serverHint')),
+          h('label', { style: styles.label },
+            t('accessTokenLabel'),
+            h('input', {
+              type: 'password',
+              style: styles.input,
+              value: server.accessToken,
+              disabled,
+              spellCheck: false,
+              autoComplete: 'off',
+              placeholder: t('accessTokenPlaceholder'),
+              onChange: (event) => updateServer(server.id, { accessToken: event.target.value })
+            })
+          ),
+          h('p', { style: styles.hint }, t('accessTokenHint')),
           h('div', { style: styles.serverHeader },
             h('span', { style: styles.channelLabel }, t('channelsLabel')),
             h('button', {
@@ -434,6 +535,11 @@ window.__ModuleLoader__.load({
               'aria-label': `${t('channelsLabel')} ${channelIndex + 1}`,
               onChange: (event) => updateChannel(server.id, channel.id, event.target.value)
             }),
+            channel.value.trim()
+              ? h('span', {
+                  style: statusStyle(statusFor(index, channel.value.trim())?.phase || 'waiting')
+                }, statusLabel(statusFor(index, channel.value.trim())?.phase || 'waiting'))
+              : null,
             server.channels.length > 1
               ? h('button', {
                   type: 'button',
