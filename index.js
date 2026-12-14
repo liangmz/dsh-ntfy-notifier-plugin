@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url'
 import z from '@deepseek-ai/schemastery'
 
 const NOTIFY_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'notify.ps1')
-const USER_AGENT = 'dsh-ntfy-notifier/1.3.0'
+const USER_AGENT = 'dsh-ntfy-notifier/1.4.0'
 const SEEN_LIMIT = 300
 const QUEUE_LIMIT = 50
 const HEARTBEAT_INTERVAL_MS = 45_000
